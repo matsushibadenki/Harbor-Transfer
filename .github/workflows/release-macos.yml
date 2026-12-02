@@ -23,7 +23,7 @@ concurrency:
 jobs:
   signed-universal-dmg:
     name: Signed and notarized universal DMG
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 60
     env:
       APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
