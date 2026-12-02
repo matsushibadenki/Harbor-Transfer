@@ -1,7 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { quickLookLabels, useQuickLook } from './quick-look';
+import type { DropDecision, DropSource } from './drop-review';
+import { applyTypography, defaultTypography, getFontStatus, readTypography, subscribeFontStatus, typographyCopy, uiFamilies, uiSizes, uiWeights, type Typography, type UiFamily } from './typography';
 import { getVersion } from '@tauri-apps/api/app';
-import { LogicalPosition } from '@tauri-apps/api/dpi';
 import { startDrag } from '@crabnebula/tauri-plugin-drag';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs';
@@ -10,7 +11,7 @@ import { check, type DownloadEvent, type Update } from '@tauri-apps/plugin-updat
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { getCurrentWebviewWindow, WebviewWindow } from '@tauri-apps/api/webviewWindow';
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { PlacesBar, WorkspacePlacesProvider, locationKey, sameLocationSource, workspaceToolsCopy, type NavigationRequest, type WorkspaceLocation } from './workspace-tools';
 import { WorkspaceTabs, tabsCopy, type WorkspaceDocument, type WorkspaceTab, type TabPane } from './workspace-tabs';
 import {
@@ -47,7 +48,7 @@ type TransferHistory = { id: string; name: string; direction: 'Upload' | 'Downlo
 type TransferJob = { id: string; connectionId: string; name: string; direction: 'Upload' | 'Download'; localPath: string; remotePath: string; status: 'Failed'; detail: string; transferredBytes: number; totalBytes: number; retryCount: number; conflictPolicy: string; isDirectory: boolean; updatedAt: string };
 type TransferLogEvent = { id: number; transferId: string; name: string; direction: 'Upload' | 'Download'; event: string; status: string; detail: string; transferredBytes: number; totalBytes: number; retryCount: number; createdAt: string };
 type Language = 'ja' | 'en' | 'zh-CN';
-type Preferences = { language: Language; theme: 'system' | 'light' | 'dark'; fileNameFontSize: number; fileNameFontWeight: 'normal' | 'bold'; fileRowDensity: 'extraCompact' | 'compact' | 'standard' | 'comfortable'; showHiddenFiles: boolean; googleClientId: string; googleDocsExport: 'docx' | 'pdf' | 'odt' | 'txt'; googleSheetsExport: 'xlsx' | 'pdf' | 'csv'; googleSlidesExport: 'pptx' | 'pdf'; googleDrawingsExport: 'pdf' | 'png' | 'svg'; defaultProtocol: Protocol; conflictPolicy: 'ask' | 'overwrite' | 'skip'; maxConcurrentTransfers: number; bandwidthLimitKbps: number; automaticRetryCount: number; confirmDelete: boolean; transferNotifications: boolean; editorPath: string; autoCheckUpdates: boolean };
+type Preferences = Typography & { gridIconSize: number; language: Language; theme: 'system' | 'light' | 'dark'; fileNameFontSize: number; fileNameFontWeight: 'normal' | 'bold'; fileRowDensity: 'extraCompact' | 'compact' | 'standard' | 'comfortable'; showHiddenFiles: boolean; googleClientId: string; googleDocsExport: 'docx' | 'pdf' | 'odt' | 'txt'; googleSheetsExport: 'xlsx' | 'pdf' | 'csv'; googleSlidesExport: 'pptx' | 'pdf'; googleDrawingsExport: 'pdf' | 'png' | 'svg'; defaultProtocol: Protocol; conflictPolicy: 'ask' | 'overwrite' | 'skip'; maxConcurrentTransfers: number; bandwidthLimitKbps: number; automaticRetryCount: number; confirmDelete: boolean; transferNotifications: boolean; editorPath: string; autoCheckUpdates: boolean };
 type GoogleExportPreferences = Pick<Preferences, 'googleDocsExport' | 'googleSheetsExport' | 'googleSlidesExport' | 'googleDrawingsExport'>;
 type GoogleAuthorizationStatus = { authorized: boolean; email?: string; clientMatches: boolean; credentialsReady: boolean };
 type SoftwareUpdatePhase = 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'ready' | 'error';
@@ -89,12 +90,12 @@ type DropConflictPrompt = {
   resolve: (choice: DropConflictChoice) => void;
 };
 
-const defaultPreferences: Preferences = { language: 'ja', theme: 'system', fileNameFontSize: 13, fileNameFontWeight: 'normal', fileRowDensity: 'standard', showHiddenFiles: true, googleClientId: '', googleDocsExport: 'docx', googleSheetsExport: 'xlsx', googleSlidesExport: 'pptx', googleDrawingsExport: 'pdf', defaultProtocol: 'sftp', conflictPolicy: 'ask', maxConcurrentTransfers: 3, bandwidthLimitKbps: 0, automaticRetryCount: 3, confirmDelete: true, transferNotifications: true, editorPath: '', autoCheckUpdates: true };
+const defaultPreferences: Preferences = { ...defaultTypography, gridIconSize: 60, language: 'ja', theme: 'system', fileNameFontSize: 13, fileNameFontWeight: 'normal', fileRowDensity: 'standard', showHiddenFiles: true, googleClientId: '', googleDocsExport: 'docx', googleSheetsExport: 'xlsx', googleSlidesExport: 'pptx', googleDrawingsExport: 'pdf', defaultProtocol: 'sftp', conflictPolicy: 'ask', maxConcurrentTransfers: 3, bandwidthLimitKbps: 0, automaticRetryCount: 3, confirmDelete: true, transferNotifications: true, editorPath: '', autoCheckUpdates: true };
 function loadPreferences(): Preferences {
   try {
     const saved = { ...defaultPreferences, ...JSON.parse(localStorage.getItem('harbor-transfer.preferences') ?? '{}') };
     const fileRowDensity = saved.fileRowDensity === 'extraCompact' || saved.fileRowDensity === 'compact' || saved.fileRowDensity === 'comfortable' ? saved.fileRowDensity : 'standard';
-    return { ...saved, fileNameFontSize: Math.min(20, Math.max(10, Number(saved.fileNameFontSize) || defaultPreferences.fileNameFontSize)), fileNameFontWeight: saved.fileNameFontWeight === 'bold' ? 'bold' : 'normal', fileRowDensity, showHiddenFiles: typeof saved.showHiddenFiles === 'boolean' ? saved.showHiddenFiles : defaultPreferences.showHiddenFiles, googleClientId: typeof saved.googleClientId === 'string' ? saved.googleClientId.trim().slice(0, 512) : '', googleDocsExport: ['docx', 'pdf', 'odt', 'txt'].includes(saved.googleDocsExport) ? saved.googleDocsExport : 'docx', googleSheetsExport: ['xlsx', 'pdf', 'csv'].includes(saved.googleSheetsExport) ? saved.googleSheetsExport : 'xlsx', googleSlidesExport: ['pptx', 'pdf'].includes(saved.googleSlidesExport) ? saved.googleSlidesExport : 'pptx', googleDrawingsExport: ['pdf', 'png', 'svg'].includes(saved.googleDrawingsExport) ? saved.googleDrawingsExport : 'pdf', maxConcurrentTransfers: Math.min(16, Math.max(1, Math.round(Number(saved.maxConcurrentTransfers) || 3))), bandwidthLimitKbps: Math.min(10_485_760, Math.max(0, Math.round(Number(saved.bandwidthLimitKbps) || 0))), automaticRetryCount: saved.automaticRetryCount === undefined ? defaultPreferences.automaticRetryCount : Math.min(10, Math.max(0, Math.round(Number(saved.automaticRetryCount) || 0))) } as Preferences;
+    return { ...saved, ...readTypography(saved), gridIconSize: Math.min(112, Math.max(32, Number(saved.gridIconSize) || 60)), fileNameFontSize: Math.min(20, Math.max(10, Number(saved.fileNameFontSize) || defaultPreferences.fileNameFontSize)), fileNameFontWeight: saved.fileNameFontWeight === 'bold' ? 'bold' : 'normal', fileRowDensity, showHiddenFiles: typeof saved.showHiddenFiles === 'boolean' ? saved.showHiddenFiles : defaultPreferences.showHiddenFiles, googleClientId: typeof saved.googleClientId === 'string' ? saved.googleClientId.trim().slice(0, 512) : '', googleDocsExport: ['docx', 'pdf', 'odt', 'txt'].includes(saved.googleDocsExport) ? saved.googleDocsExport : 'docx', googleSheetsExport: ['xlsx', 'pdf', 'csv'].includes(saved.googleSheetsExport) ? saved.googleSheetsExport : 'xlsx', googleSlidesExport: ['pptx', 'pdf'].includes(saved.googleSlidesExport) ? saved.googleSlidesExport : 'pptx', googleDrawingsExport: ['pdf', 'png', 'svg'].includes(saved.googleDrawingsExport) ? saved.googleDrawingsExport : 'pdf', maxConcurrentTransfers: Math.min(16, Math.max(1, Math.round(Number(saved.maxConcurrentTransfers) || 3))), bandwidthLimitKbps: Math.min(10_485_760, Math.max(0, Math.round(Number(saved.bandwidthLimitKbps) || 0))), automaticRetryCount: saved.automaticRetryCount === undefined ? defaultPreferences.automaticRetryCount : Math.min(10, Math.max(0, Math.round(Number(saved.automaticRetryCount) || 0))) } as Preferences;
   } catch { return defaultPreferences; }
 }
 
@@ -408,11 +409,11 @@ function FileArtwork({ entry }: { entry: FileEntry }) {
   const extension = entry.name.includes('.') ? entry.name.split('.').pop()!.slice(0, 4).toUpperCase() : '';
   return <span className={`entry-art-frame file-type-${category}`} aria-hidden="true">
     {entry.file_type === 'Directory' ? <svg className="finder-artwork folder-artwork" viewBox="0 0 64 56" focusable="false">
-      <defs><linearGradient id={gradient} x2="0" y2="1"><stop stopColor="#80c9bd"/><stop offset="1" stopColor="#399889"/></linearGradient></defs>
-      <path d="M5 11a4 4 0 0 1 4-4h16l6 6h24a4 4 0 0 1 4 4v29H5Z" fill="#388c80"/>
-      <path d="M9 17h46v27H9Z" fill="#dbf1ec"/>
-      <path d="M5 20a4 4 0 0 1 4-4h46a4 4 0 0 1 4 4v25a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4Z" fill={`url(#${gradient})`} stroke="#328778" strokeWidth=".7"/>
-      <path d="M10 17h44" stroke="#b8e4da" strokeWidth="1"/>
+      <defs><linearGradient id={gradient} x2="0" y2="1"><stop stopColor="#bcbcbc"/><stop offset="1" stopColor="#898989"/></linearGradient></defs>
+      <path d="M5 11a4 4 0 0 1 4-4h16l6 6h24a4 4 0 0 1 4 4v29H5Z" fill="#7f7f7f"/>
+      <path d="M9 17h46v27H9Z" fill="#ececec"/>
+      <path d="M5 20a4 4 0 0 1 4-4h46a4 4 0 0 1 4 4v25a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4Z" fill={`url(#${gradient})`} stroke="#7a7a7a" strokeWidth=".7"/>
+      <path d="M10 17h44" stroke="#dbdbdb" strokeWidth="1"/>
     </svg> : <svg className="finder-artwork document-artwork" viewBox="0 0 64 64" focusable="false">
       <path d="M15 4h23l13 13v41a3 3 0 0 1-3 3H15a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Z" fill="var(--artwork-paper)" stroke="var(--artwork-edge)"/>
       <path d="M38 4v10a3 3 0 0 0 3 3h10" fill="var(--artwork-fold)" stroke="var(--artwork-edge)"/>
@@ -548,8 +549,19 @@ function upsertConnectionInOrder(current: Connection[], connection: Connection):
   return next;
 }
 
+function FileListStatus({ language, count, selected }: { language: Language; count: number; selected: number }) {
+  const text = viewCopy[language];
+  const format = new Intl.NumberFormat(language);
+  return <span className="file-view-status" role="status">
+    {text.items.replace('{{count}}', format.format(count))}
+    {selected > 0 && <span> · {text.selected.replace('{{count}}', format.format(selected))}</span>}
+  </span>;
+}
+
+const iconSizeLabel = { ja: 'アイコンの大きさ', en: 'Icon size', 'zh-CN': '图标大小' };
+
 type PaneNavigationProps = { navigationRequest?: NavigationRequest; onNavigationError?: () => void };
-function LocalFilePane({ language, initialPath, showHiddenFiles, connections, refreshToken, paneId, paneClassName = '', onSelectSource, onStateChange, onWorkspaceDragStart, onWorkspaceDrop, navigationRequest, onNavigationError }: { language: Language; initialPath?: string; showHiddenFiles: boolean; connections: Connection[]; refreshToken: number; paneId: WorkspacePaneId; paneClassName?: string; onSelectSource: (connection: Connection) => void; onStateChange: (state: WorkspacePaneState) => void; onWorkspaceDragStart: (paneId: WorkspacePaneId, state: WorkspacePaneState, event: React.DragEvent) => void; onWorkspaceDrop: (paneId: WorkspacePaneId, moveItem: boolean) => void } & PaneNavigationProps) {
+function LocalFilePane({ language, initialPath, showHiddenFiles, connections, refreshToken, paneId, paneClassName = '', onSelectSource, onStateChange, onWorkspaceDragStart, onWorkspaceDrop, navigationRequest, onNavigationError, primaryQuery }: { language: Language; initialPath?: string; showHiddenFiles: boolean; connections: Connection[]; refreshToken: number; paneId: WorkspacePaneId; paneClassName?: string; onSelectSource: (connection: Connection) => void; onStateChange: (state: WorkspacePaneState) => void; onWorkspaceDragStart: (paneId: WorkspacePaneId, state: WorkspacePaneState, event: React.DragEvent) => void; onWorkspaceDrop: (paneId: WorkspacePaneId, moveItem: boolean) => void } & PaneNavigationProps & { primaryQuery?: string }) {
   const text = dualPaneCopy[language];
   const quickLook = useQuickLook();
   const common = copy[language];
@@ -606,10 +618,11 @@ function LocalFilePane({ language, initialPath, showHiddenFiles, connections, re
     if (refreshToken > 0 && currentPathRef.current) void loadLocalDirectory(currentPathRef.current);
   }, [loadLocalDirectory, refreshToken]);
 
+  const filterQuery = primaryQuery ?? query;
   const visibleEntries = useMemo(() => {
-    const normalized = query.toLocaleLowerCase(language);
+    const normalized = filterQuery.toLocaleLowerCase(language);
     return (listing?.entries ?? []).filter((entry) => (showHiddenFiles || !entry.name.startsWith('.')) && entry.name.toLocaleLowerCase(language).includes(normalized));
-  }, [language, listing?.entries, query, showHiddenFiles]);
+  }, [language, listing?.entries, filterQuery, showHiddenFiles]);
   const breadcrumbs = useMemo(() => {
     const currentPath = listing?.path ?? '';
     const segments = currentPath.split('/').filter(Boolean);
@@ -631,10 +644,12 @@ function LocalFilePane({ language, initialPath, showHiddenFiles, connections, re
   return <section className={`local-file-pane ${paneClassName}`} aria-label={text.local} onDragOver={(event) => { if (event.dataTransfer.types.includes('application/x-harbor-workspace')) { event.preventDefault(); event.currentTarget.classList.add('workspace-drag-over'); event.dataTransfer.dropEffect = event.shiftKey ? 'move' : 'copy'; } }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.classList.remove('workspace-drag-over'); }} onDrop={(event) => { event.currentTarget.classList.remove('workspace-drag-over'); if (!event.dataTransfer.types.includes('application/x-harbor-workspace')) return; event.preventDefault(); onWorkspaceDrop(paneId, event.shiftKey); }}>
     <div className="pane-heading">
       <label className="pane-source"><HardDrive size={15}/><select aria-label={text.source} value="local" onChange={(event) => { const connection = connections.find((item) => item.id === event.target.value); if (connection) onSelectSource(connection); }}><option value="local">{text.local}</option>{connections.map((connection) => <option value={connection.id} key={connection.id}>{connection.name}</option>)}</select></label>
-      <button aria-label={text.refresh} title={text.refresh} disabled={!listing || busy} onClick={() => listing && void loadLocalDirectory(listing.path)}><RefreshCw className={busy ? 'spinning' : ''} size={16}/></button>
+      {primaryQuery === undefined && <button aria-label={text.refresh} title={text.refresh} disabled={!listing || busy} onClick={() => listing && void loadLocalDirectory(listing.path)}><RefreshCw className={busy ? 'spinning' : ''} size={16}/></button>}
       <button aria-label={text.choose} title={text.choose} onClick={() => void chooseLocalDirectory()}><Folder size={16}/></button>
-      <div className="search local-search"><Search size={15}/><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={common.search}/></div>
-      <Suspense fallback={<span className="recursive-search-placeholder" aria-hidden="true"/>}><RecursiveSearchButton language={language} showHiddenFiles={showHiddenFiles} disabled={busy || !listing} location={{ kind: "local", path: listing?.path ?? "/" }} initialQuery={query} formatPath={visibleRemotePath} onNavigate={next => { setQuery(""); void loadLocalDirectory(next); }}/></Suspense>
+      {primaryQuery === undefined && <>
+        <div className="search local-search"><Search size={15}/><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={common.search}/></div>
+        <Suspense fallback={<span className="recursive-search-placeholder" aria-hidden="true"/>}><RecursiveSearchButton language={language} showHiddenFiles={showHiddenFiles} disabled={busy || !listing} location={{ kind: "local", path: listing?.path ?? "/" }} initialQuery={query} formatPath={visibleRemotePath} onNavigate={next => { setQuery(""); void loadLocalDirectory(next); }}/></Suspense>
+      </>}
     </div>
     <div className="local-path-toolbar">
       <button aria-label={text.up} title={text.up} disabled={!listing?.parent} onClick={() => listing?.parent && void loadLocalDirectory(listing.parent)}><ArrowUpToLine size={17}/></button>
@@ -660,7 +675,7 @@ function LocalFilePane({ language, initialPath, showHiddenFiles, connections, re
       })}
     </div>
     <nav className="breadcrumb-bar pane-breadcrumb-bar" aria-label={common.breadcrumbs}>
-      <span className="file-view-status" aria-live="polite">{(selectedPaths.size ? views.selected : views.items).replace('{{count}}', String(selectedPaths.size || visibleEntries.length))}</span>
+      <FileListStatus language={language} count={visibleEntries.length} selected={selectedPaths.size}/>
       {breadcrumbs.map((crumb, index) => <span className="breadcrumb-item" key={crumb.path}>
         {index > 0 && <ChevronRight size={13} aria-hidden="true"/>}
         <button title={crumb.path} aria-current={index === breadcrumbs.length - 1 ? 'location' : undefined} disabled={!listing} onClick={() => void loadLocalDirectory(crumb.path)}>{crumb.label}</button>
@@ -775,7 +790,7 @@ function RemoteFilePane({ language, connection, connections, showHiddenFiles, re
       })}
     </div>
     <nav className="breadcrumb-bar pane-breadcrumb-bar" aria-label={common.breadcrumbs}>
-      <span className="file-view-status" aria-live="polite">{(selectedPaths.size ? views.selected : views.items).replace('{{count}}', String(selectedPaths.size || visibleEntries.length))}</span>
+      <FileListStatus language={language} count={visibleEntries.length} selected={selectedPaths.size}/>
       {breadcrumbs.map((crumb, index) => <span className="breadcrumb-item" key={crumb.path}>
         {index > 0 && <ChevronRight size={13} aria-hidden="true"/>}
         <button title={crumb.path} aria-current={index === breadcrumbs.length - 1 ? 'location' : undefined} onClick={() => void loadRemoteDirectory(crumb.path)}>{crumb.label}</button>
@@ -1075,6 +1090,11 @@ export default function App() {
   const columnBrowserRef = useRef<HTMLDivElement>(null);
   const columnRequestSequence = useRef(0);
   const directoryRequestSequence = useRef(0);
+  const processingDrop = useRef(false);
+  const currentDropDestination = useRef<{ connection: Connection | null; path: string }>({ connection: null, path: '/' });
+  currentDropDestination.current = { connection: primaryLocal ? null : active, path };
+  const nativeDropHandler = useRef(uploadDroppedPaths);
+  nativeDropHandler.current = uploadDroppedPaths;
   const transferPanelUserControlled = useRef(false);
   const browserZoneRef = useRef<HTMLElement | null>(null);
   const browserWorkspaceRef = useRef<HTMLDivElement | null>(null);
@@ -1230,9 +1250,19 @@ export default function App() {
   }
 
   useEffect(() => {
-    localStorage.setItem('harbor-transfer.preferences', JSON.stringify(preferences));
+    const saved = JSON.stringify(preferences);
+    if (localStorage.getItem('harbor-transfer.preferences') !== saved) localStorage.setItem('harbor-transfer.preferences', saved);
     document.documentElement.dataset.theme = preferences.theme;
+    applyTypography(preferences);
   }, [preferences]);
+
+  useEffect(() => {
+    function syncPreferences(event: StorageEvent) {
+      if (event.key === 'harbor-transfer.preferences') setPreferences(loadPreferences());
+    }
+    window.addEventListener('storage', syncPreferences);
+    return () => window.removeEventListener('storage', syncPreferences);
+  }, []);
 
   useEffect(() => {
     localStorage.setItem('harbor-transfer.dual-pane', String(dualPane));
@@ -1369,20 +1399,23 @@ export default function App() {
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-    if (!active) return;
+    let disposed = false;
     void getCurrentWebview().onDragDropEvent((event) => {
-      if (bookmarkDragIdRef.current) {
+      const payload = event.payload;
+      if (disposed) return;
+      if (payload.type === 'leave' || !currentDropDestination.current.connection || bookmarkDragIdRef.current) {
         setIsDragOver(false);
         return;
       }
-      if (event.payload.type === 'leave') setIsDragOver(false);
-      else if (event.payload.type === 'drop') {
-        setIsDragOver(false);
-        if (event.payload.paths.length) void uploadDroppedPaths(event.payload.paths, true);
-      } else setIsDragOver(true);
-    }).then((dispose) => { unlisten = dispose; }).catch(() => undefined);
-    return () => unlisten?.();
-  }, [active, path, entries]);
+      const bounds = browserZoneRef.current?.querySelector('.file-display-region')?.getBoundingClientRect();
+      const x = payload.position.x / window.devicePixelRatio;
+      const y = payload.position.y / window.devicePixelRatio;
+      const inside = Boolean(bounds && x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom);
+      setIsDragOver(inside && payload.type !== 'drop');
+      if (inside && payload.type === 'drop' && payload.paths.length) void nativeDropHandler.current(payload.paths, true);
+    }).then((dispose) => { if (disposed) dispose(); else unlisten = dispose; }).catch(() => undefined);
+    return () => { disposed = true; unlisten?.(); };
+  }, []);
 
   const availableTags = useMemo(() => Array.from(new Set(connections.flatMap((connection) => connection.tags.split(',').map((tag) => tag.trim()).filter(Boolean)))).sort(), [connections]);
   const visibleConnections = useMemo(() => selectedTag ? connections.filter((connection) => connection.tags.split(',').map((tag) => tag.trim()).includes(selectedTag)) : connections, [connections, selectedTag]);
@@ -1930,7 +1963,6 @@ export default function App() {
         focus: true,
         titleBarStyle: 'overlay',
         hiddenTitle: true,
-        trafficLightPosition: new LogicalPosition(14, 19),
       });
       await appWindow.once('tauri://error', (event) => setError(`${windowCopy[language].newWindowFailed}: ${String(event.payload)}`));
     } catch (reason) { setError(`${windowCopy[language].newWindowFailed}: ${invokeErrorMessage(reason)}`); }
@@ -2026,15 +2058,15 @@ export default function App() {
     return detail ? `${detail} · ${verification}` : verification;
   }
 
-  async function enqueueFile(localPath: string, name: string, resolvedName?: string): Promise<boolean> {
+  async function enqueueFile(localPath: string, name: string, resolvedName?: string, policy = preferences.conflictPolicy): Promise<boolean> {
     if (!active) return false;
     const remoteName = resolvedName ?? resolveRemoteName(name);
     if (!remoteName) return false;
     const transferId = crypto.randomUUID();
-    const transfer: Transfer = { id: transferId, name: remoteName, direction: 'Upload', status: 'Running', detail: path, localPath, remotePath: joinPath(path, remoteName), connectionId: active.id, transferredBytes: 0 };
+    const transfer: Transfer = { id: transferId, name: remoteName, direction: 'Upload', status: 'Running', detail: path, localPath, remotePath: joinPath(path, remoteName), connectionId: active.id, conflictPolicy: policy, transferredBytes: 0 };
     setTransfers((current) => [transfer, ...current]);
     try {
-      const outcome = await invoke<TransferOutcome>('transfer_upload', { request: { transferId, connectionId: active.id, localPath, remotePath: transfer.remotePath, name: transfer.name, conflictPolicy: preferences.conflictPolicy, ...transferLimits(preferences, active) } });
+      const outcome = await invoke<TransferOutcome>('transfer_upload', { request: { transferId, connectionId: active.id, localPath, remotePath: transfer.remotePath, name: transfer.name, conflictPolicy: policy, ...transferLimits(preferences, active) } });
       setTransfers((current) => current.map((item) => item.id === transfer.id ? { ...item, status: 'Completed' } : item));
       recordTransfer(transfer, 'Completed', verifiedTransferDetail(transfer.detail, outcome), outcome.bytes);
       return true;
@@ -2059,7 +2091,6 @@ export default function App() {
       await invoke('transfer_upload_directory', { request: { transferId, connectionId: active.id, localDirectory, remoteDirectory: transfer.remotePath, name: transfer.name, conflictPolicy: preferences.conflictPolicy, ...transferLimits(preferences, active) } });
       setTransfers((current) => current.map((item) => item.id === transfer.id ? { ...item, status: 'Completed' } : item));
       recordTransfer(transfer, 'Completed');
-      void loadDirectory();
       return true;
     } catch (reason) {
       const status = transferFailureStatus(reason);
@@ -2080,31 +2111,77 @@ export default function App() {
   }
 
   async function uploadDroppedPaths(paths: string[], dropped = false) {
-    const knownRemoteEntries = new Map(entries.map((entry) => [entry.name, entry]));
-    for (const localPath of paths) {
-      try {
-        const info = await invoke<LocalPathInfo>('local_path_info', { path: localPath });
-        if (dropped) {
-          const existing = knownRemoteEntries.get(info.name);
-          if (existing) {
-            const existingIsDirectory = existing.file_type === 'Directory';
-            const choice = await askDropConflict(info.name, info.isDirectory, existingIsDirectory);
-            if (choice === 'cancel') continue;
-            const mustDeleteExisting = choice === 'replace'
-              || (choice === 'overwrite' && (info.isDirectory !== existingIsDirectory || existing.file_type === 'Symlink'));
-            if (mustDeleteExisting && active) {
-              await invoke('remote_delete_tree', { request: { connectionId: active.id, path: joinPath(path, info.name), isDirectory: existingIsDirectory } });
+    if (!active || !paths.length || (dropped && (primaryLocal || processingDrop.current))) return;
+    const sequence = directoryRequestSequence.current;
+    if (dropped) processingDrop.current = true;
+    let shouldRefresh = false;
+    try {
+      if (dropped && paths.length > 1) {
+        const { dropReviewCopy, planDrop, resolveDrop } = await import('./drop-review');
+        const listDestination = () => invoke<FileEntry[]>('remote_list', { request: { connectionId: active.id, path } });
+        const uniquePaths = [...new Set(paths)];
+        const sources: DropSource[] = [];
+        for (let index = 0; index < uniquePaths.length; index += 32) {
+          const group = await Promise.all(uniquePaths.slice(index, index + 32).map(async localPath => ({
+            localPath,
+            ...await invoke<LocalPathInfo>('local_path_info', { path: localPath }),
+          })));
+          sources.push(...group);
+        }
+        const plan = planDrop(sources, await listDestination());
+        const decisions = await invoke<DropDecision[] | null>('drop_review_open', {
+          connectionId: active.id,
+          review: { language, destination: `${active.name} · ${visibleRemotePath(path)}`, rows: plan.map(item => item.row) },
+        });
+        if (!decisions?.length) return;
+        let changed = false;
+        for (const decision of decisions) {
+          if (decision.action === 'skip') continue;
+          const upload = resolveDrop(plan, decision, await listDestination());
+          if (!upload?.unchanged) { changed = true; continue; }
+          shouldRefresh = true;
+          if (upload.source.isDirectory) await enqueueDirectory(upload.source.localPath, upload.source.name, upload.name);
+          else await enqueueFile(upload.source.localPath, upload.source.name, upload.name, upload.action === 'replace' ? 'overwrite' : 'ask');
+        }
+        if (changed) setError(dropReviewCopy[language].changed);
+        return;
+      }
+      shouldRefresh = true;
+      for (const localPath of paths) {
+        try {
+          const info = await invoke<LocalPathInfo>('local_path_info', { path: localPath });
+          if (dropped) {
+            const existing = entries.find(entry => entry.name === info.name);
+            if (existing) {
+              const existingIsDirectory = existing.file_type === 'Directory';
+              const choice = await askDropConflict(info.name, info.isDirectory, existingIsDirectory);
+              if (choice === 'cancel') continue;
+              const mustDeleteExisting = choice === 'replace'
+                || (choice === 'overwrite' && (info.isDirectory !== existingIsDirectory || existing.file_type === 'Symlink'));
+              if (mustDeleteExisting) {
+                await invoke('remote_delete_tree', { request: { connectionId: active.id, path: joinPath(path, info.name), isDirectory: existingIsDirectory } });
+              }
             }
-          }
-          const uploaded = info.isDirectory
-            ? await enqueueDirectory(localPath, info.name, info.name)
-            : await enqueueFile(localPath, info.name, info.name);
-          if (uploaded) knownRemoteEntries.set(info.name, { name: info.name, size: 0, file_type: info.isDirectory ? 'Directory' : 'File' });
-        } else if (info.isDirectory) await enqueueDirectory(localPath, info.name);
-        else await enqueueFile(localPath, info.name);
-      } catch (reason) { setError(String(reason)); }
+            if (info.isDirectory) await enqueueDirectory(localPath, info.name, info.name);
+            else await enqueueFile(localPath, info.name, info.name, existing ? 'overwrite' : undefined);
+          } else if (info.isDirectory) await enqueueDirectory(localPath, info.name);
+          else await enqueueFile(localPath, info.name);
+        } catch (reason) { setError(invokeErrorMessage(reason)); }
+      }
+    } catch (reason) { setError(invokeErrorMessage(reason)); }
+    finally {
+      if (dropped) processingDrop.current = false;
+      const current = currentDropDestination.current;
+      if (shouldRefresh && sequence === directoryRequestSequence.current && current.connection?.id === active.id && current.path === path) {
+        // Refresh the listing without clearing errors reported by this batch.
+        const refreshSequence = ++directoryRequestSequence.current;
+        void invoke<FileEntry[]>('remote_list', { request: { connectionId: active.id, path } }).then(result => {
+          if (refreshSequence !== directoryRequestSequence.current || currentDropDestination.current.connection?.id !== active.id) return;
+          setEntries(result);
+          setColumnLevels([{ path, entries: result }]);
+        }).catch(reason => { if (refreshSequence === directoryRequestSequence.current) setError(invokeErrorMessage(reason)); });
+      }
     }
-    void loadDirectory();
   }
 
   async function uploadFiles() {
@@ -2840,13 +2917,14 @@ export default function App() {
     let disposed = false;
     let closing = false;
     let unlisten: (() => void) | undefined;
-    void getCurrentWebviewWindow().onCloseRequested(async event => {
-      if (closing) return;
+    const workspaceWindow = getCurrentWebviewWindow();
+    void workspaceWindow.onCloseRequested(async event => {
       event.preventDefault();
+      if (closing) return;
+      closing = true;
       try {
         if (workspaceLatest.current) await persistWorkspace(workspaceLatest.current);
-        closing = true;
-        await getCurrentWebviewWindow().close();
+        await workspaceWindow.destroy();
       } catch (reason) { closing = false; setError(invokeErrorMessage(reason)); }
     }).then(stop => { if (disposed) stop(); else unlisten = stop; }).catch(reason => setError(invokeErrorMessage(reason)));
     return () => { disposed = true; unlisten?.(); };
@@ -2935,20 +3013,68 @@ export default function App() {
     ? <RemoteFilePane key={activeTabId + ":auxiliary-remote"} {...auxiliaryNavigationProps} language={language} connection={{ ...secondaryConnection, initialPath: restoredAuxiliary?.path ?? secondaryConnection.initialPath }} connections={connections} showHiddenFiles={preferences.showHiddenFiles} refreshToken={auxiliaryRefreshToken} paneId="auxiliary" onSelectLocal={() => { setRestoredAuxiliary(null); setAuxiliaryPaneState(null); setSecondaryConnection(null); }} onSelectConnection={(connection) => { setAuxiliaryPaneState(null); openConnectionSheet(connection, 'secondary'); }} onStateChange={setAuxiliaryPaneState} onWorkspaceDragStart={beginWorkspaceDrag} onWorkspaceDrop={dropWorkspaceItems}/>
     : restoredAuxiliary?.kind === 'remote' && restoredAuxiliary.bookmarkId ? <section className="local-file-pane auxiliary-file-pane tab-disconnected"><Cloud size={24}/><span>{connections.find(item => item.id === restoredAuxiliary.bookmarkId)?.name ?? tabText.offline}</span><code>{visibleRemotePath(restoredAuxiliary.path)}</code><button onClick={() => reconnectTabPane(restoredAuxiliary, 'secondary')}>{tabText.reconnect}</button></section>
     : <LocalFilePane key={activeTabId + ":auxiliary-local"} {...auxiliaryNavigationProps} language={language} initialPath={restoredAuxiliary?.path ?? active?.localDirectory} showHiddenFiles={preferences.showHiddenFiles} connections={connections} refreshToken={auxiliaryRefreshToken} paneId="auxiliary" paneClassName="auxiliary-file-pane" onSelectSource={(connection) => { setAuxiliaryPaneState(null); openConnectionSheet(connection, 'secondary'); }} onStateChange={setAuxiliaryPaneState} onWorkspaceDragStart={beginWorkspaceDrag} onWorkspaceDrop={dropWorkspaceItems}/>;
-  return <WorkspacePlacesProvider language={language} formatPath={visibleRemotePath} onError={setError}><main className={`app-shell ${transferPanelCollapsed ? 'queue-collapsed' : ''}`} style={{ '--file-name-font-size': `${preferences.fileNameFontSize}px`, '--file-name-font-weight': preferences.fileNameFontWeight === 'normal' ? 400 : 650, '--file-row-height': `${densityMetrics.list}px`, '--column-row-height': `${densityMetrics.column}px`, '--icon-row-height': `${densityMetrics.icon}px` } as React.CSSProperties}>
+  const remoteActionsAvailable = Boolean(active && !primaryLocal);
+  const canCreateRemoteFolder = remoteActionsAvailable && (active?.protocol !== 's3' || active.s3PreserveEmptyDirectories);
+  const newWindowLabel = `${windowCopy[language].newWindow} (⌘N)`;
+  return <WorkspacePlacesProvider language={language} formatPath={visibleRemotePath} onError={setError}><main className={`app-shell ${transferPanelCollapsed ? 'queue-collapsed' : ''}`} style={{ '--file-name-font-size': `${preferences.fileNameFontSize / 13}rem`, '--grid-icon-size': `${preferences.gridIconSize}px`, '--file-name-font-weight': preferences.fileNameFontWeight === 'normal' ? preferences.uiFontWeight : Math.max(650, preferences.uiFontWeight), '--file-row-height': `${densityMetrics.list}px`, '--column-row-height': `${densityMetrics.column}px`, '--icon-row-height': `${densityMetrics.icon}px` } as React.CSSProperties}>
     <header className="toolbar" onPointerDown={startWindowDrag}>
       <div className="brand"><Cloud size={21}/><span>{t.title}</span></div>
+      <div className="toolbar-spacer" />
       <button className="icon-button" aria-label={sidebarCollapsed ? queueText.showSidebar : queueText.hideSidebar} title={sidebarCollapsed ? queueText.showSidebar : queueText.hideSidebar} aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed((current) => !current)}>{sidebarCollapsed ? <PanelLeftOpen size={17}/> : <PanelLeftClose size={17}/>}</button>
       <button className={`icon-button ${dualPane ? 'active' : ''}`} aria-label={dualPane ? dualPaneText.hide : dualPaneText.show} title={dualPane ? dualPaneText.hide : dualPaneText.show} aria-pressed={dualPane} onClick={() => setDualPane((current) => !current)}><Columns3 size={17}/></button>
-      <button className="toolbar-action" aria-label={`${windowCopy[language].newWindow} (⌘N)`} title={`${windowCopy[language].newWindow} (⌘N)`} onClick={() => void openNewWindow()}><AppWindow size={16}/><span className="toolbar-action-label">{windowCopy[language].newWindow}</span></button>
-      <button className="primary toolbar-action" aria-label={t.connect} title={t.connect} onClick={() => openConnectionSheet(null)}><Plus size={16}/><span className="toolbar-action-label">{t.connect}</span></button>
-      <button className="toolbar-action" aria-label={t.keys} title={t.keys} onClick={() => void openKeyManagerWindow()}><KeyRound size={16}/><span className="toolbar-action-label">{t.keys}</span></button>
-      <button className="toolbar-action" aria-label={t.settings} title={t.settings} onClick={() => setShowPreferences(true)}><Settings size={16}/><span className="toolbar-action-label">{t.settings}</span></button>
-      <div className="toolbar-spacer" />
-      <label className="language"><span>Language</span><select value={language} onChange={(event) => setPreferences((current) => ({ ...current, language: event.target.value as Language }))}><option value="ja">日本語</option><option value="en">English</option><option value="zh-CN">简体中文</option></select></label>
     </header>
     <div className="workspace-tabs-area">
       {workspaceLoadError ? <div className="workspace-restore-error">{tabText.restoreError}: {workspaceLoadError}<button onClick={() => setWorkspaceLoadAttempt(value => value + 1)}>{tabText.retry}</button></div> : workspaceDocument && <WorkspaceTabs tabs={liveDocument?.tabs ?? workspaceDocument.tabs} activeId={activeTabId} language={language} label={tab => tab.name || connections.find(item => item.id === tab.primary.bookmarkId)?.name || (tab.primary.kind === 'local' ? dualPaneText.local : tabText.unnamed)} connected={tab => tab.primary.kind === 'local' || Boolean(tab.id === activeTabId ? active : tabSessions.current.get(tab.id)?.primary)} onSelect={id => { if (!showConnect && !inlineRenameBusy) selectWorkspaceTab(id); }} onAdd={addWorkspaceTab} onClose={id => closeWorkspaceTab(id)} onRename={(id, name) => setWorkspaceDocument(document => document ? { ...document, tabs: document.tabs.map(tab => tab.id === id ? { ...tab, name } : tab) } : document)}/>}
+    </div>
+    <div className="workspace-action-bar">
+      <div className="workspace-search-controls">
+        <div className="search"><Search size={16}/><input type="text" aria-label={t.search} placeholder={t.search} value={query} disabled={!primaryLocation} onChange={event => setQuery(event.target.value)}/></div>
+        {primaryLocation && <Suspense fallback={<span className="recursive-search-placeholder" aria-hidden="true"/>}>
+          <RecursiveSearchButton
+            key={`${activeTabId}:${primaryLocation.kind}:${active?.id ?? ''}`}
+            language={language}
+            showHiddenFiles={preferences.showHiddenFiles}
+            disabled={busy}
+            location={primaryLocation}
+            initialQuery={query}
+            formatPath={visibleRemotePath}
+            onNavigate={next => {
+              setQuery('');
+              if (primaryLocal) setPrimaryNavigation({ id: Date.now(), path: next });
+              else if (active) void navigateDirectory(active, next);
+            }}
+          />
+        </Suspense>}
+        <div className="workspace-view-controls">
+          <button type="button" className="icon-button" aria-label={t.refresh} title={t.refresh} disabled={!primaryLocation || busy} onClick={() => {
+            if (primaryLocation?.kind === 'local') setPrimaryNavigation({ id: Date.now(), path: primaryLocation.path });
+            else void loadDirectory();
+          }}><RefreshCw size={17} className={busy ? 'spinning' : ''}/></button>
+          <div className="view-switcher" role="group" aria-label={t.name}>
+            <button type="button" className={viewMode === 'list' || primaryLocal ? 'active' : ''} aria-label={viewsText.list} title={viewsText.list} aria-pressed={viewMode === 'list' || primaryLocal} disabled={!remoteActionsAvailable} onClick={() => selectViewMode('list')}><List size={16}/></button>
+            <button type="button" className={viewMode === 'icons' && !primaryLocal ? 'active' : ''} aria-label={viewsText.icons} title={viewsText.icons} aria-pressed={viewMode === 'icons' && !primaryLocal} disabled={!remoteActionsAvailable} onClick={() => selectViewMode('icons')}><Grid2X2 size={16}/></button>
+            <button type="button" className={viewMode === 'columns' && !primaryLocal ? 'active' : ''} aria-label={viewsText.columns} title={viewsText.columns} aria-pressed={viewMode === 'columns' && !primaryLocal} disabled={!remoteActionsAvailable} onClick={() => selectViewMode('columns')}><Columns3 size={16}/></button>
+          </div>
+        </div>
+      </div>
+      <div className="workspace-action-groups">
+        <div className="workspace-action-group">
+          <button type="button" className="icon-button" aria-label={newWindowLabel} title={newWindowLabel} onClick={() => void openNewWindow()}><AppWindow size={17}/></button>
+          <button type="button" className="icon-button" aria-label={t.newFolder} title={active?.protocol === 's3' && !canCreateRemoteFolder ? `${t.newFolder} · ${s3Copy[language].readOnly}` : t.newFolder} disabled={!canCreateRemoteFolder} onClick={() => void createDirectory()}><FolderPlus size={17}/></button>
+        </div>
+        <div className="workspace-action-group">
+          <button type="button" className="icon-button" aria-label={t.keys} title={t.keys} onClick={() => void openKeyManagerWindow()}><KeyRound size={17}/></button>
+          <button type="button" className="icon-button" aria-label={t.settings} title={t.settings} onClick={() => setShowPreferences(true)}><Settings size={17}/></button>
+        </div>
+        <div className="workspace-action-group">
+          <button type="button" className="icon-button" aria-label={syncText.button} title={syncText.button} disabled={!remoteActionsAvailable} onClick={() => void openSyncPreview()}><FolderSync size={17}/></button>
+          <button type="button" className="icon-button" aria-label={t.uploadFolder} title={t.uploadFolder} disabled={!remoteActionsAvailable} onClick={() => void uploadDirectory()}><FolderUp size={17}/></button>
+          <button type="button" className="icon-button" aria-label={t.upload} title={t.upload} disabled={!remoteActionsAvailable} onClick={() => void uploadFiles()}><Upload size={17}/></button>
+        </div>
+        <div className="workspace-action-group">
+          <button type="button" className="primary icon-button" aria-label={t.connect} title={t.connect} onClick={() => openConnectionSheet(null)}><Plus size={17}/></button>
+        </div>
+      </div>
     </div>
     <section id="workspace-panel" role="tabpanel" aria-labelledby={activeTabId ? `workspace-tab-${activeTabId}` : undefined} className={`workspace ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`} style={{ '--sidebar-width': `${sidebarWidth}px` } as React.CSSProperties}>
       <aside className="sidebar">
@@ -3003,25 +3129,12 @@ export default function App() {
         {workspaceTransferBusy && <LoaderCircle className="spinning pane-transfer-spinner" size={15} />}
       </div></div>}
       {showWorkspaceCompare && leftPaneState && rightPaneState && <WorkspaceCompareSheet language={language} left={leftPaneState} right={rightPaneState} showHiddenFiles={preferences.showHiddenFiles} busy={workspaceTransferBusy} onClose={() => setShowWorkspaceCompare(false)} onCopy={async (source, destination, selectedEntries, policy) => { await copyComparedEntries(source, destination, selectedEntries, policy); setShowWorkspaceCompare(false); }} />}
-      {primaryLocal ? <LocalFilePane key={activeTabId + ":primary"} {...primaryNavigationProps} language={language} initialPath={restoredPrimary?.kind === "local" ? restoredPrimary.path : active?.localDirectory} showHiddenFiles={preferences.showHiddenFiles} connections={connections} refreshToken={auxiliaryRefreshToken} paneId="primary" paneClassName="primary-file-pane" onSelectSource={(connection) => { setPrimaryLocalPaneState(null); openConnectionSheet(connection, 'primary'); }} onStateChange={setPrimaryLocalPaneState} onWorkspaceDragStart={beginWorkspaceDrag} onWorkspaceDrop={dropWorkspaceItems}/> : <section className={`browser ${isDragOver ? 'drag-over' : ''}`} ref={browserZoneRef} onDragOver={(event) => { if (event.dataTransfer.types.includes('application/x-harbor-workspace')) { event.preventDefault(); event.currentTarget.classList.add('workspace-drag-over'); event.dataTransfer.dropEffect = event.shiftKey ? 'move' : 'copy'; } }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.classList.remove('workspace-drag-over'); }} onDrop={(event) => { event.currentTarget.classList.remove('workspace-drag-over'); if (!event.dataTransfer.types.includes('application/x-harbor-workspace')) return; event.preventDefault(); dropWorkspaceItems('primary', event.shiftKey); }}>
+      {primaryLocal ? <LocalFilePane key={activeTabId + ":primary"} {...primaryNavigationProps} primaryQuery={query} language={language} initialPath={restoredPrimary?.kind === "local" ? restoredPrimary.path : active?.localDirectory} showHiddenFiles={preferences.showHiddenFiles} connections={connections} refreshToken={auxiliaryRefreshToken} paneId="primary" paneClassName="primary-file-pane" onSelectSource={(connection) => { setPrimaryLocalPaneState(null); openConnectionSheet(connection, 'primary'); }} onStateChange={setPrimaryLocalPaneState} onWorkspaceDragStart={beginWorkspaceDrag} onWorkspaceDrop={dropWorkspaceItems}/> : <section className={`browser ${isDragOver ? 'drag-over' : ''}`} ref={browserZoneRef} onDragOver={(event) => { if (event.dataTransfer.types.includes('application/x-harbor-workspace')) { event.preventDefault(); event.currentTarget.classList.add('workspace-drag-over'); event.dataTransfer.dropEffect = event.shiftKey ? 'move' : 'copy'; } }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.classList.remove('workspace-drag-over'); }} onDrop={(event) => { event.currentTarget.classList.remove('workspace-drag-over'); if (!event.dataTransfer.types.includes('application/x-harbor-workspace')) return; event.preventDefault(); dropWorkspaceItems('primary', event.shiftKey); }}>
         {notice && <div className="notice-banner" role="status" aria-live="polite">{notice}</div>}
         {active ? <>
-          <div className="browser-toolbar">
-            {dualPane && <label className="pane-source"><Cloud size={15}/><select aria-label={dualPaneText.source} value={active.id} onChange={(event) => { if (event.target.value === 'local') { setPrimaryLocalPaneState(null); setPrimaryLocal(true); return; } const connection = connections.find((item) => item.id === event.target.value); if (connection && connection.id !== active.id) openConnectionSheet(connection); }}><option value="local">{dualPaneText.local}</option>{connections.map((connection) => <option value={connection.id} key={connection.id}>{connection.name}</option>)}</select></label>}
-            <button aria-label={t.refresh} onClick={() => void loadDirectory()}><RefreshCw size={17} className={busy ? 'spinning' : ''}/></button>
-            <div className="search"><Search size={16}/><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t.search}/></div>
-            <Suspense fallback={<span className="recursive-search-placeholder" aria-hidden="true"/>}><RecursiveSearchButton language={language} showHiddenFiles={preferences.showHiddenFiles} disabled={busy} location={{ kind: "remote", path, connectionId: active.id }} initialQuery={query} formatPath={visibleRemotePath} onNavigate={next => { setQuery(""); void navigateDirectory(active, next); }}/></Suspense>
-            <div className="view-switcher" role="group" aria-label={t.name}>
-              <button className={viewMode === 'list' ? 'active' : ''} aria-label={viewsText.list} title={viewsText.list} aria-pressed={viewMode === 'list'} onClick={() => selectViewMode('list')}><List size={16}/></button>
-              <button className={viewMode === 'icons' ? 'active' : ''} aria-label={viewsText.icons} title={viewsText.icons} aria-pressed={viewMode === 'icons'} onClick={() => selectViewMode('icons')}><Grid2X2 size={16}/></button>
-              <button className={viewMode === 'columns' ? 'active' : ''} aria-label={viewsText.columns} title={viewsText.columns} aria-pressed={viewMode === 'columns'} onClick={() => selectViewMode('columns')}><Columns3 size={16}/></button>
-            </div>
-            <div className="browser-toolbar-spacer" />
-            <button className="browser-toolbar-action" aria-label={syncText.button} title={syncText.button} onClick={() => void openSyncPreview()}><FolderSync size={17}/><span className="browser-toolbar-action-label">{syncText.button}</span></button>
-            <button className="browser-toolbar-action" aria-label={t.newFolder} disabled={active.protocol === 's3' && !active.s3PreserveEmptyDirectories} title={active.protocol === 's3' ? s3Copy[language].readOnly : t.newFolder} onClick={() => void createDirectory()}><FolderPlus size={17}/><span className="browser-toolbar-action-label">{t.newFolder}</span></button>
-            <button className="browser-toolbar-action" aria-label={t.uploadFolder} title={t.uploadFolder} onClick={() => void uploadDirectory()}><FolderUp size={16}/><span className="browser-toolbar-action-label">{t.uploadFolder}</span></button>
-            <button className="primary browser-toolbar-action" aria-label={t.upload} title={t.upload} onClick={() => void uploadFiles()}><Upload size={16}/><span className="browser-toolbar-action-label">{t.upload}</span></button>
-          </div>
+          {dualPane && <div className="browser-toolbar">
+            <label className="pane-source"><Cloud size={15}/><select aria-label={dualPaneText.source} value={active.id} onChange={(event) => { if (event.target.value === 'local') { setPrimaryLocalPaneState(null); setQuery(''); setPrimaryLocal(true); return; } const connection = connections.find((item) => item.id === event.target.value); if (connection && connection.id !== active.id) openConnectionSheet(connection); }}><option value="local">{dualPaneText.local}</option>{connections.map((connection) => <option value={connection.id} key={connection.id}>{connection.name}</option>)}</select></label>
+          </div>}
           <div className="path-toolbar">
             <button aria-label={accessibilityCopy[language].back} title={accessibilityCopy[language].back} disabled={directoryHistoryIndex <= 0} onClick={() => void navigateDirectoryHistory(-1)}><ChevronLeft size={18}/></button><button aria-label={accessibilityCopy[language].forward} title={accessibilityCopy[language].forward} disabled={directoryHistoryIndex < 0 || directoryHistoryIndex >= directoryHistory.length - 1} onClick={() => void navigateDirectoryHistory(1)}><ChevronRight size={18}/></button>
             <button className="parent-directory-button" aria-label={accessibilityCopy[language].parent} title={accessibilityCopy[language].parent} disabled={path === '/'} onClick={() => void navigateDirectory(active, parentPath(path))}><ArrowUpToLine size={18}/></button>
@@ -3090,13 +3203,23 @@ export default function App() {
             </aside>}
           </div>}
           </div>
+          <div className="file-browser-footer">
           <nav className="breadcrumb-bar" aria-label={t.breadcrumbs}>
-            <span className="file-view-status" aria-live="polite">{(selectedCount ? viewsText.selected : viewsText.items).replace('{{count}}', String(selectedCount || filteredEntries.length))}</span>
+            <FileListStatus language={language} count={filteredEntries.length} selected={selectedCount}/>
             {breadcrumbs.map((crumb, index) => <span className="breadcrumb-item" key={crumb.path}>
               {index > 0 && <ChevronRight size={13} aria-hidden="true"/>}
               <button title={crumb.path} aria-current={index === breadcrumbs.length - 1 ? 'location' : undefined} onClick={() => void navigateDirectory(active, crumb.path)}>{crumb.label}</button>
             </span>)}
           </nav>
+          {viewMode === 'icons' && <div className="file-icon-size-control" title={iconSizeLabel[language]}>
+            <Grid2X2 size={14} aria-hidden="true"/>
+            <input type="range" min={32} max={112} step={1} value={preferences.gridIconSize} aria-label={iconSizeLabel[language]}
+              onChange={event => {
+                const gridIconSize = Number(event.target.value);
+                setPreferences(current => ({ ...current, gridIconSize }));
+              }}/>
+          </div>}
+          </div>
         </> : <div className="welcome"><Cloud size={46}/><h1>{restoredPrimary?.bookmarkId ? connections.find(item => item.id === restoredPrimary.bookmarkId)?.name ?? tabText.offline : t.empty}</h1><p>{restoredPrimary?.bookmarkId ? visibleRemotePath(restoredPrimary.path) : t.emptyDetail}</p><button className="primary" onClick={() => restoredPrimary?.bookmarkId ? reconnectTabPane(restoredPrimary, 'primary') : openConnectionSheet(null)}>{restoredPrimary?.bookmarkId ? tabText.reconnect : t.connect}</button></div>}
       </section>}
       </div>
@@ -3471,6 +3594,8 @@ function PreferencesSheet({ value, language, t, softwareUpdate, onCheckUpdate, o
   const [googleBusy, setGoogleBusy] = useState(false);
   const [googleError, setGoogleError] = useState('');
   const text = preferencesCopy[language];
+  const typographyText = typographyCopy[language];
+  const fontStatus = useSyncExternalStore(subscribeFontStatus, getFontStatus);
   const updateText = softwareUpdateCopy[language];
   const googleText = googleDriveCopy[language];
   const transferText = transferSettingsCopy[language];
@@ -3546,6 +3671,22 @@ function PreferencesSheet({ value, language, t, softwareUpdate, onCheckUpdate, o
           <label>{text.defaultProtocol}<select value={draft.defaultProtocol} onChange={(event) => setDraft((current) => ({ ...current, defaultProtocol: event.target.value as Protocol }))}><option value="sftp">SFTP</option><option value="cloudFtp">Google Cloud FTP (SFTP)</option><option value="ftp">FTP</option><option value="ftps">Explicit FTPS</option><option value="webdav">WebDAV (HTTPS)</option><option value="s3">Amazon S3 / S3-compatible</option><option value="smb">Samba / SMB 2/3</option><option value="googleDrive">Google Drive</option></select></label>
         </section>}
         {activeTab === 'appearance' && <section className="preferences-panel" id="preferences-panel-appearance" role="tabpanel"><h3>{text.appearance}</h3>
+          <label>{typographyText.size}<select aria-label={typographyText.size} value={draft.uiFontSize} onChange={event => {
+            const uiFontSize = Number(event.target.value);
+            setDraft(current => ({ ...current, uiFontSize }));
+          }}>{uiSizes.map(size => <option value={size} key={size}>{size} px</option>)}</select></label>
+          <label>{typographyText.family}<select aria-label={typographyText.family} value={draft.uiFontFamily} onChange={event => {
+            const uiFontFamily = event.target.value as UiFamily;
+            setDraft(current => ({ ...current, ...readTypography({ ...current, uiFontFamily }) }));
+          }}>{uiFamilies.map(family => <option value={family} key={family}>{typographyText[family]}</option>)}</select></label>
+          {(fontStatus === 'loading' || fontStatus === 'failed') && draft.uiFontFamily === value.uiFontFamily && <div className="font-load-status" role="status">
+            {typographyText[fontStatus]}
+            {fontStatus === 'failed' && <button type="button" onClick={() => applyTypography(value)}>{typographyText.retry}</button>}
+          </div>}
+          <label>{typographyText.weight}<select aria-label={typographyText.weight} value={draft.uiFontWeight} onChange={event => {
+            const uiFontWeight = Number(event.target.value);
+            setDraft(current => ({ ...current, uiFontWeight }));
+          }}>{uiWeights(draft.uiFontFamily).map(weight => <option value={weight} key={weight}>{weight}</option>)}</select></label>
           <label>{text.theme}<select value={draft.theme} onChange={(event) => setDraft((current) => ({ ...current, theme: event.target.value as Preferences['theme'] }))}><option value="system">{text.system}</option><option value="light">{text.light}</option><option value="dark">{text.dark}</option></select></label>
           <label className="check-row"><input type="checkbox" checked={draft.showHiddenFiles} aria-describedby="show-hidden-files-detail" onChange={(event) => setDraft((current) => ({ ...current, showHiddenFiles: event.target.checked }))}/><span>{text.showHiddenFiles}</span></label>
           <p className="preferences-field-detail" id="show-hidden-files-detail">{text.showHiddenFilesDetail}</p>

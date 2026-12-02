@@ -1,5 +1,39 @@
 # 依存ライブラリ更新記録
 
+## 2026-11-30
+
+| パッケージ | 今回開始時 | 更新後 |
+| --- | --- | --- |
+| vite | 8.3.8 | 8.4.0 |
+| @types/react | 19.3.0 | 19.3.3 |
+| lucide-react | 1.77.0 | 1.83.0 |
+
+- 🟢 [Done] 開始時の未コミット変更を保持。公式npmのlatest、Node/peer/TypeScript要件、ライセンスと公式リリース履歴を確認。ViteはMIT、Node ^20.19.0 || >=22.12.0を維持。React型定義はMIT、TypeScript 5.6以上で既存7.0.2が適合。webkitdirectory追加、TouchList.itemのnull対応等の型修正を含む。LucideはISCでReact 19対応を維持。
+- 🟢 [Done] Vite 8.4のoptimizeDeps.rollupOptions削除、css.devSourcemapの非推奨化を確認。現在のvite.config.tsはどちらも使わず移行不要。Rolldown/bindingsは1.3.4へ追随。Lucideは追加・図形修正・ライセンスバナー重複除去等。新規プレリリースなし。
+- 🟢 [Done] pnpm check（Rustテストランナー上140 passed、0 failed、整形検査成功）・pnpm build・52種類のアイコンSVG描画・pnpm 10.34.9のfrozen-lockfile確認が成功。Rust manifest/lockfileは変更していない。
+- ⭕️ [Pending] Docker daemon socketが存在せず実接続統合テストは未実施。環境変数なしのliveテスト早期終了を通信成功として数えない。ネイティブ画面・3言語・ドッキング/フローティング・配布ビルドも未検証。Tauri／AWS／SSH等の更新は保留し、固定理由の検証前には変更しない。
+- ⭕️ [Pending] 公式crates.ioでssh-key stableは0.6.7、ppk featureなし。PPKを維持するstable代替が確認できず既存RC固定を維持。
+- 🟠 [Next] 実通信とネイティブ検証環境が整い次第、TauriのJS/Rustとプラグインを合わせて更新。今回のnpm候補はapi/cli 2.13.0、dialog 2.8.4、fs 2.7.1、process 2.4.0、updater 2.14.1。
+
+公式資料:
+- [Vite 8.4.0](https://github.com/vitejs/vite/releases/tag/v8.4.0)
+- [Lucide 1.77.0〜1.83.0](https://github.com/lucide-icons/lucide/compare/1.77.0...1.83.0)
+- [React型定義の履歴](https://github.com/DefinitelyTyped/DefinitelyTyped/commits/master/types/react)
+
+## 2026-11-23
+
+- 🟢 [Done] Lucide 1.73.0 → 1.77.0へstable更新。開始時の作業ツリーはクリーン。公式npmのlatest、ISCライセンス、React 19対応peer範囲と公式1.74〜1.77のリリースノート・prerelease=falseを確認。主にアイコン追加・修正、共有クラス処理とアクセシビリティ判定等の修正。既存コードの移行は不要だった。
+- 🟢 [Done] pnpm check（Rustテストランナー上140 passed、0 failed、整形検査を含む）、pnpm build、使用中の52種類のSVG描画、CI用pnpm 10.34.9のfrozen-lockfile検証が成功。manifest/lockfileを同期し、新規プレリリースを追加していない。Rust manifest/lockfileは変更なし。
+- ⭕️ [Pending] Dockerは通常権限でpermission denied、権限を上げて確認してもdaemon接続不可。実接続統合テストは未実行。接続先未設定で早期終了するliveテストは実通信成功に含めない。ネイティブ画面・英語/日本語/简体中文・ドッキング/フローティング・配布ビルドも未検証。Tauriと通信依存の更新は保留を維持。
+- ⭕️ [Pending] 公式crates.ioでssh-key stableは0.6.7、ppk featureなし。PPK機能を維持するstable代替が確認できず、既存=0.7.0-rc.11固定を維持。
+- 🟠 [Next] Docker実通信とネイティブ環境での検証が可能になったら、TauriのJS/Rustとプラグインをまとめて更新する。今回のnpm候補はapi 2.12.5、cli 2.12.6、dialog 2.8.4、fs 2.7.1、process 2.4.0、updater 2.14.1。
+
+公式資料:
+- [Lucide 1.74.0](https://github.com/lucide-icons/lucide/releases/tag/1.74.0)
+- [Lucide 1.75.0](https://github.com/lucide-icons/lucide/releases/tag/1.75.0)
+- [Lucide 1.76.0](https://github.com/lucide-icons/lucide/releases/tag/1.76.0)
+- [Lucide 1.77.0](https://github.com/lucide-icons/lucide/releases/tag/1.77.0)
+
 ## 2026-11-16
 
 - 🟢 [Done] Vite 8.3.6 → 8.3.8、Reactプラグイン 6.2.1 → 6.3.0、Lucide 1.70.0 → 1.73.0。公式リリースノートとnpmのNode・peer範囲、ライセンスを確認。既存コードの移行は不要。Rolldownも1.2.19へ追随。

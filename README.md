@@ -10,7 +10,15 @@ Harbor Transfer is a friendly desktop file-transfer client built with **Tauri 2*
 
 ## Application Preview
 
-![Harbor Transfer main window](docs/images/Harbor-Transfer_image.png)
+These previews show a demo connection in dual-pane view. Refresh and the list, icon, and column view controls sit beside the search field.
+
+### Light mode
+
+![Harbor Transfer in light mode, showing the search toolbar above the local and remote file panes](docs/images/harbor-transfer-light.png)
+
+### Dark mode
+
+![Harbor Transfer in dark mode, showing the search toolbar above the local and remote file panes](docs/images/harbor-transfer-dark.png)
 
 ## Features
 

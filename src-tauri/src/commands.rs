@@ -26,11 +26,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 use tokio::sync::Mutex;
 
 static EDIT_SESSION_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static DRAG_EXPORT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+static DROP_REVIEW_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static REMOTE_COPY_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 const MAX_AUTOMATIC_TRANSFER_RETRIES: u32 = 3;
 const DEFAULT_MAX_CONCURRENT_TRANSFERS: u32 = 3;
@@ -231,6 +232,7 @@ fn is_retryable_transfer_error(error: &anyhow::Error) -> bool {
 }
 
 pub struct AppState {
+    pub(crate) drop_reviews: crate::drop_review::DropReviews,
     connections: Mutex<HashMap<String, Arc<Mutex<RemoteConnection>>>>,
     credential_cache: Mutex<HashMap<String, Option<String>>>,
     bookmarks: BookmarkStore,
@@ -259,6 +261,7 @@ impl AppState {
         std::fs::write(&drag_icon_path, include_bytes!("../icons/128x128.png"))
             .map_err(|error| error.to_string())?;
         Ok(Self {
+            drop_reviews: crate::drop_review::DropReviews::default(),
             connections: Mutex::new(HashMap::new()),
             credential_cache: Mutex::new(HashMap::new()),
             bookmarks: BookmarkStore::new(&data_directory)?,
@@ -1208,6 +1211,65 @@ pub async fn remote_edit_close(edit_id: String, state: State<'_, Arc<AppState>>)
     let session = edits.remove(&edit_id).ok_or("Edit session not found.")?;
     drop(edits);
     std::fs::remove_dir_all(session.cache_directory).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn drop_review_open(
+    review: crate::drop_review::DropReview,
+    connection_id: String,
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<Vec<crate::drop_review::DropDecision>>, String> {
+    let connection = state.connection(&connection_id).await.ok_or("Connection not found.")?;
+    let label = format!("drop-review-{}", DROP_REVIEW_SEQUENCE.fetch_add(1, Ordering::Relaxed));
+    let title = match review.language.as_str() {
+        "ja" => "アップロードの確認",
+        "zh-CN" => "确认上传",
+        _ => "Review Upload",
+    };
+    let receiver = state.drop_reviews.insert(&label, window.label(), review)?;
+    let result = tauri::WebviewWindowBuilder::new(
+        window.app_handle(),
+        &label,
+        tauri::WebviewUrl::App("index.html#drop-review".into()),
+    )
+    .title(title)
+    .inner_size(700.0, 520.0)
+    .min_inner_size(390.0, 320.0)
+    .center()
+    .build();
+    let review_window = match result {
+        Ok(review_window) => review_window,
+        Err(error) => {
+            state.drop_reviews.close(&label);
+            return Err(error.to_string());
+        }
+    };
+    let Ok(decisions) = receiver.await else {
+        let _ = review_window.destroy();
+        return Ok(None);
+    };
+    if !state.connection(&connection_id).await.is_some_and(|current| Arc::ptr_eq(&connection, &current)) {
+        return Err("The destination connection changed. Drop the files again.".into());
+    }
+    Ok(Some(decisions))
+}
+
+#[tauri::command]
+pub fn drop_review_load(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::drop_review::DropReview, String> {
+    state.drop_reviews.get(window.label()).ok_or_else(|| "This upload review has expired.".into())
+}
+
+#[tauri::command]
+pub fn drop_review_submit(
+    decisions: Vec<crate::drop_review::DropDecision>,
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    state.drop_reviews.submit(window.label(), decisions)
 }
 
 #[tauri::command]

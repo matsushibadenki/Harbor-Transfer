@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "workspace-close",
+  "description": "Close workspace windows after saving their current state",
+  "windows": ["main", "main-*"],
+  "permissions": ["core:window:allow-destroy"]
+}

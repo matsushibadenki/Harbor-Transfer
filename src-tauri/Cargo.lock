@@ -2569,7 +2569,7 @@ dependencies = [
 
 [[package]]
 name = "harbor-transfer"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2579,6 +2579,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "keyring",
+ "objc2-app-kit",
  "percent-encoding",
  "quick-xml 0.38.4",
  "rand 0.8.7",
